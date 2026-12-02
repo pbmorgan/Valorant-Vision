@@ -95,9 +95,11 @@ class ImageGenerator:
         
         }
         """
-        agent_entries = load_json("id_to_name.json")
-        utility_entries = load_json("utility_id_to_name.json")
-
+        agent_entries = load_json(json_path)
+        utility_entries = load_json(
+          os.path.join(os.path.dirname(json_path), "utility_id_to_name.json")
+        )
+        
         self.agent_class_ids = {
             entry["name"]: entry["id"]
             for entry in agent_entries
@@ -1154,7 +1156,7 @@ class ImageGenerator:
     def display_class_names(self):
         print("Class ID/Name to copy into yaml file:")
         print("names:")
-        for name, class_id in self.class_ids.items():
+        for name, class_id in self.agent_class_ids.items():
             print(f"\t{class_id}: {name}")
   
 
