@@ -1,6 +1,8 @@
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
 #include <QMainWindow>
+#include <QTimer>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QSlider>
@@ -11,6 +13,8 @@
 #include "../headers/videoplayer.h"
 #include "../headers/minimap.h"
 #include "../headers/ocr.h"
+#include "../headers/playertracker.h"
+#include "../headers/playerstatswidget.h"
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -30,10 +34,20 @@ private:
     QPixmap* pixmap;
     QLabel* picLabel;
     OCRDetector* ocrDetector;
+    PlayerTracker* playerTracker;
+    PlayerStatsWidget* playerStatsWidget;
+
+    // 30 seconds of actual video playback without confirmed team names.
+    QTimer* teamDetectionFallbackTimer = nullptr;
+    int teamFallbackRemainingMs = 30000;
+    bool teamsConfirmedForCurrentVideo = false;
+    bool teamDialogOpen = false;
+    bool teamFallbackShown = false;
 
     void openAndPlayVideoOnClick();
     void pauseOrPlayVideo();
     void resetBar();
+    
 
 private slots:
     void onTeamsDetected(QString left, QString right);

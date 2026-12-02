@@ -4,9 +4,13 @@
 #include <QObject>
 #include <QTimer>
 #include <QImage>
+#include <QtGlobal>
 #include <opencv2/opencv.hpp>
+#include "killfeedagentmatcher.h"
+#include "assistcandidatematcher.h"
 #include <tesseract/baseapi.h>
 #include <leptonica/allheaders.h>
+#include <filesystem>
 #include <string>
 #include <vector>
 #include <unordered_set>
@@ -18,6 +22,11 @@
 struct KillEvent {
     std::string killer;
     std::string victim;
+};
+
+struct OCRWordBox {
+    std::string text;
+    cv::Rect box;
 };
 
 class OCRDetector : public QObject {
@@ -51,15 +60,72 @@ public slots:
 
 signals:
     void ocrLog(QString text);
+
     // OCR detected team names - MainWindow shows a confirmation dialog
     void teamsProposed(QString left, QString right);
+
     // Fired only after the user has confirmed the names (roster scrape trigger)
     void teamsDetected(QString left, QString right);
+
+    // Existing human-readable kill log
     void killDetected(QString logLine);
-    void scoresChanged(QString leftTeam, int leftScore, QString rightTeam, int rightScore);
+
+    // Structured kill information for PlayerTracker
+    void killEventDetected(
+        QString killerTeam,
+        QString killerName,
+        QString victimTeam,
+        QString victimName
+    );
+
+    // One detected assisting agent on one unique kill event.
+    // During this integration pass, the icon/agent match is assumed correct.
+    void assistEventDetected(
+        QString eventId,
+        QString killerTeam,
+        QString killerName,
+        QString victimName,
+        QString assistingAgent
+    );
+
+    // Send detected agent information to PlayerTracker.
+    // Both killer and victim detections use this signal.
+    void agentCandidateDetected(
+        QString team,
+        QString player,
+        QString agent,
+        qint64 frameId
+    );
+
+
+
+    void scoresChanged(
+        QString leftTeam,
+        int leftScore,
+        QString rightTeam,
+        int rightScore
+    );
+
+    // Sends the current Valorant round timer to the GUI.
+    // Example: "1:25", "0:42", "0:05".
+    void roundTimerChanged(QString timer);
+
+    // Notifies the GUI when replay footage starts or ends.
+    void replayStateChanged(bool inReplay);
+
+    // Sends the remaining Spike countdown to the GUI.
+    // -1 means there is currently no active planted Spike.
+    void spikeTimerChanged(int secondsRemaining);
+
+  
+
+
+
 
 private slots:
     void processNextFrame();
+
+
 
 private:
     tesseract::TessBaseAPI tess;
@@ -67,6 +133,22 @@ private:
 
     cv::VideoCapture cap;
     QTimer* frameTimer = nullptr;
+
+
+    // VALORANT AGENT TEMPLATE MATCHING
+
+    // Existing matcher for killer and victim portraits.
+    KillfeedAgentMatcher agentMatcher;
+
+    // Tracks whether existing agent templates loaded successfully.
+    bool agentTemplatesReady = false;
+
+    // Experimental matcher for ranking possible assisting agents.
+    AssistCandidateMatcher assistCandidateMatcher;
+
+    // Tracks whether the 24x24 assist candidate templates loaded.
+    bool assistCandidateTemplatesReady = false;
+
 
     // name -> team lookup
     std::unordered_map<std::string, std::string> nameToTeam;
@@ -80,6 +162,9 @@ private:
     std::string rightTeamName;
 
     std::unordered_set<std::string> seenKills;
+    // Wait until the new-round timer is visible before clearing old
+    // kill signatures, because old killfeed rows linger after the score changes.
+    bool awaitingNewRoundKillfeed = false;
 
     // Store the previous image for each killfeed row.
 //
@@ -102,6 +187,15 @@ private:
     // introductions, or in the middle of an existing round.
     bool timerAnchorValid = false;
 
+
+    // Video position where the normal round timer was most
+    // recently visible on the broadcast HUD.
+    //
+    // This helps prevent caster/intermission scenes from
+    // accidentally starting the Spike countdown.
+    double lastRoundTimerVisibleVideoSeconds = -1.0;
+
+
     // True while the broadcast is showing replay footage.
     // While this is true, replay kills, scores, and timer readings
     // must not be treated as live match events.
@@ -110,6 +204,17 @@ private:
     // Counts consecutive frames where the REPLAY label was not detected.
     // This prevents one temporary OCR failure from ending replay mode too early.
     int replayMissCount = 0;
+
+    // True once the broadcast HUD confirms that the Spike has been planted.
+    bool spikePlanted = false;
+
+    // Require the red planted icon to appear on multiple OCR samples
+    // before accepting it as a real plant event.
+    int spikePlantConfirmCount = 0;
+
+    // Qt video playback position when the Spike plant was confirmed.
+    // The internal 45-second countdown will use this as its anchor.
+    double spikePlantVideoSeconds = 0.0;
 
     // Timer value, in seconds, at the most recent trustworthy OCR reading.
     // Example: "1:25" is stored as 85 seconds.
@@ -123,6 +228,11 @@ private:
     double currentOcrVideoSeconds = 0.0;
     std::atomic_bool ocrBusy{false};
     std::atomic_bool shuttingDown{false};
+
+    // Unique identifier for each processed OCR frame.
+    // Prevents counting the same frame twice for one player.
+    std::atomic<qint64> processedFrameCounter{ 0 };
+
     // Serializes tess access between the OCR worker thread and destructor cleanup
     std::mutex tessMutex;
 
@@ -135,6 +245,7 @@ private:
     // has white text on colored red/green backgrounds.
     std::string ocr_killfeed_region(const cv::Mat& roi);
 
+    std::vector<OCRWordBox> ocr_killfeed_word_boxes(const cv::Mat& roi);
 
     std::string ocr_team_name(const cv::Mat& roi);
     std::string resolve_team_name(const std::string& raw,
@@ -143,7 +254,25 @@ private:
     KillEvent resolve_killfeed_whole(const std::string& raw,
                                      const std::vector<std::string>& players,
                                      bool player_list_valid);
+    // Frame-level orchestration; each stage is a focused translation unit.
     void processFrame(const cv::Mat& frame);
+    void processReplayAndSpike(const cv::Mat& frame, int img_w, int img_h);
+    void processTeamDetection(const cv::Mat& frame, int img_w, int img_h);
+    void processScores(const cv::Mat& frame, int img_w, int img_h, double now);
+    void processRoundTimer(const cv::Mat& frame, int img_w, int img_h);
+    void processKillfeedRows(const cv::Mat& frame, int img_w, int img_h, qint64 frameId);
+    void processKillerObservation(const cv::Mat& frame, const cv::Rect& roi,
+                                  const KillEvent& evt, qint64 frameId, int row, int img_w);
+    void detectAssistAgents(const cv::Mat& feedRow, const KillEvent& evt,
+                            qint64 frameId, int row,
+                            const std::filesystem::path& debugDir,
+                            const std::string& id, cv::Mat& annotated,
+                            const cv::Rect& observedMatchedPortrait,
+                            const cv::Rect& observedPortrait);
+    void processVictimObservation(const cv::Mat& frame, const cv::Rect& roi,
+                                  const KillEvent& evt, qint64 frameId);
+    void saveKillfeedExample(const cv::Mat& frame, const cv::Rect& roi, const KillEvent& evt);
+    void emitKillIfNew(const KillEvent& evt);
 };
 
 #endif
