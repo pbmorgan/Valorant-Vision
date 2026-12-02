@@ -3,7 +3,9 @@
 # Valorant-Vision
 
 # Fork Contributors
+- Henry Bello
 - Jackson Johnson
+- Nigel Mitchell
 - Preston Morgan
 - Jorgan Petit
 - Luisa Quintero Pineda
